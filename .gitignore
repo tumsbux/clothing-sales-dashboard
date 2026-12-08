@@ -1,0 +1,16 @@
+# Secrets & local configs (NEVER commit)
+db_config.json
+.env
+.env.*
+*.pem
+*.key
+*.ppk
+*.secret
+
+# Local build / cache / dumps
+cf_dist/
+*.zip
+*.sql
+cache/*.parquet
+__pycache__/
+*.pyc
