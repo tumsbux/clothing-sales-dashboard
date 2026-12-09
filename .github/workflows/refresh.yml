@@ -38,13 +38,3 @@ jobs:
           git diff --cached --quiet && echo "No changes" && exit 0
           git commit -m "Auto-refresh dashboard data $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git push
-
-      - name: Pack clean web bundle for Cloudflare Pages
-        run: python pack_cf_dist.py
-
-      - name: Deploy to Cloudflare Pages (Zero Trust Protected)
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy cf_dist --project-name=tj-clothing --branch=main
