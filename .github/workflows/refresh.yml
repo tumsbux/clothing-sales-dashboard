@@ -6,6 +6,10 @@ on:
     - cron: '10 2 * * *'
   workflow_dispatch: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -37,4 +41,5 @@ jobs:
           git add index.html "dashboard_เสื้อผ้า.html" data_archive.json
           git diff --cached --quiet && echo "No changes" && exit 0
           git commit -m "Auto-refresh dashboard data $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          git push
+          git pull --rebase -X theirs origin main
+          git push origin main
