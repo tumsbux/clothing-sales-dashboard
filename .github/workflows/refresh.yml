@@ -2,8 +2,8 @@ name: Refresh dashboard data
 
 on:
   schedule:
-    # 09:10 Asia/Bangkok (UTC+7) daily
-    - cron: '10 2 * * *'
+    # 09:30 Asia/Bangkok (UTC+7) daily (staggered to reduce MySQL contention)
+    - cron: '30 2 * * *'
   workflow_dispatch: {}
 
 concurrency:
@@ -16,6 +16,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
