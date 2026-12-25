@@ -42,13 +42,13 @@ FRESH_MONTH_COUNT = 2  # always re-query the current month + this many prior mon
 def connect():
     return pymysql.connect(host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASSWORD,
         database=DB_NAME, charset='utf8mb4', cursorclass=pymysql.cursors.DictCursor,
-        connect_timeout=30, read_timeout=180, write_timeout=180)
+        connect_timeout=30, read_timeout=300, write_timeout=300)
 
 
 conn = connect()
 
 
-def run(sql, params=None, retries=4):
+def run(sql, params=None, retries=5):
     """Execute a query, transparently reconnecting if the MySQL connection drops mid-query."""
     global conn
     last_err = None
@@ -67,7 +67,7 @@ def run(sql, params=None, retries=4):
                 conn.close()
             except Exception:
                 pass
-            time.sleep(5 * attempt)
+            time.sleep(10 * attempt)
             conn = connect()
     raise last_err
 
