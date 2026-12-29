@@ -134,16 +134,111 @@ cur = run("SELECT code, name, dm_code, dm, rm_code, rm FROM dim_branch")
 for r in cur.fetchall():
     branch_meta[r['code']] = r
 
+def load_stock_resilient(iprods):
+    """
+    Load per-SKU stock & unit_cost without blocking on data-lake.product_stock_summary's
+    08:30-09:10 BKK morning ETL metadata lock:
+    1) Primary: MYWMS2023_ANALYTICS.ibl_onhand_cost_daily (populated nightly 23:00 BKK, ~1.1s, zero morning lock).
+    2) Fallback A: data-lake.product_stock_summary with bounded 15s read_timeout (skips if locked/empty).
+    3) Fallback B: previous embedded stock in index.html so sales refresh never crashes or wipes stock to 0.
+    """
+    out = {}
+    if not iprods:
+        return out
+    placeholders = ','.join(['%s'] * len(iprods))
+
+    try:
+        c_fast = pymysql.connect(
+            host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASSWORD,
+            database=DB_NAME, charset='utf8mb4', cursorclass=pymysql.cursors.DictCursor,
+            connect_timeout=15, read_timeout=30, write_timeout=30,
+        )
+        try:
+            with c_fast.cursor() as cur_s:
+                cur_s.execute(
+                    "SELECT MAX(snapshot_date) AS max_snap "
+                    "FROM `MYWMS2023_ANALYTICS`.`ibl_onhand_cost_daily_summary`"
+                )
+                snap_row = cur_s.fetchone() or {}
+                max_snap = snap_row.get('max_snap')
+                if max_snap:
+                    cur_s.execute(
+                        f"SELECT parcode AS iprod, "
+                        f"ROUND(SUM(CASE WHEN onhand_qty > 0 THEN onhand_qty ELSE 0 END), 2) AS positive_qty_balance_total, "
+                        f"ROUND(SUM(CASE WHEN onhand_qty < 0 THEN ABS(onhand_qty) ELSE 0 END), 2) AS negative_qty_balance_total, "
+                        f"COALESCE("
+                        f"  ROUND(SUM(CASE WHEN onhand_qty > 0 THEN onhand_cost ELSE 0 END) "
+                        f"        / NULLIF(SUM(CASE WHEN onhand_qty > 0 THEN onhand_qty ELSE 0 END), 0), 2), "
+                        f"  ROUND(MAX(unit_cost), 2), 0"
+                        f") AS unit_cost "
+                        f"FROM `MYWMS2023_ANALYTICS`.`ibl_onhand_cost_daily` "
+                        f"WHERE snapshot_date = %s AND locno = 'stock' "
+                        f"  AND whsno NOT IN ('901', '999') AND parcode IN ({placeholders}) "
+                        f"GROUP BY parcode",
+                        [max_snap, *iprods],
+                    )
+                    rows = cur_s.fetchall()
+                    if rows:
+                        for r in rows:
+                            out[r['iprod']] = r
+                        print(f"  loaded stock for {len(out)}/{len(iprods)} SKUs from ibl_onhand_cost_daily (snapshot={max_snap})")
+                        return out
+        finally:
+            c_fast.close()
+    except Exception as e:
+        print(f"  [warn] primary stock source ibl_onhand_cost_daily unavailable ({e}); trying product_stock_summary...")
+
+    try:
+        c_pss = pymysql.connect(
+            host=DB_HOST, port=DB_PORT, user=DB_USER, password=DB_PASSWORD,
+            database=DB_NAME, charset='utf8mb4', cursorclass=pymysql.cursors.DictCursor,
+            connect_timeout=15, read_timeout=15, write_timeout=15,
+        )
+        try:
+            with c_pss.cursor() as cur_p:
+                cur_p.execute(
+                    f"SELECT /*+ MAX_EXECUTION_TIME(14000) */ "
+                    f"iprod, positive_qty_balance_total, negative_qty_balance_total, unit_cost "
+                    f"FROM product_stock_summary WHERE iprod IN ({placeholders})",
+                    iprods,
+                )
+                rows = cur_p.fetchall()
+                if rows:
+                    for r in rows:
+                        out[r['iprod']] = r
+                    print(f"  loaded stock for {len(out)}/{len(iprods)} SKUs from product_stock_summary")
+                    return out
+                print("  [warn] product_stock_summary returned 0 rows (mid-ETL rebuild); falling back to cached HTML stock")
+        finally:
+            c_pss.close()
+    except Exception as e:
+        print(f"  [warn] product_stock_summary locked/timed out ({e}); falling back to cached HTML stock")
+
+    if os.path.exists('index.html'):
+        try:
+            prev_html = open('index.html', encoding='utf-8').read()
+            m_prev = re.search(r'<script id="dashboard-data" type="application/json">(.*?)</script>', prev_html, re.S)
+            if m_prev and m_prev.group(1).strip():
+                prev_data = json.loads(m_prev.group(1))
+                for p in prev_data.get('products', []):
+                    ip = p.get('iprod')
+                    if ip:
+                        oh = float(p.get('onhand', 0) or 0)
+                        out[ip] = {
+                            'iprod': ip,
+                            'positive_qty_balance_total': max(oh, 0.0),
+                            'negative_qty_balance_total': abs(min(oh, 0.0)),
+                            'unit_cost': float(p.get('unit_cost', 0) or 0),
+                        }
+                if out:
+                    print(f"  preserved cached stock for {len(out)} SKUs from existing index.html")
+        except Exception as e:
+            print(f"  [warn] could not parse fallback stock from index.html: {e}")
+    return out
+
+
 iprod_list = list(prod_desc.keys())
-if iprod_list:
-    placeholders = ','.join(['%s'] * len(iprod_list))
-    cur = run(
-        f"SELECT iprod, positive_qty_balance_total, negative_qty_balance_total, unit_cost "
-        f"FROM product_stock_summary WHERE iprod IN ({placeholders})",
-        iprod_list,
-    )
-    for r in cur.fetchall():
-        stock[r['iprod']] = r
+stock = load_stock_resilient(iprod_list)
 
 for ym in to_query:
     start, end = month_bounds(ym)
